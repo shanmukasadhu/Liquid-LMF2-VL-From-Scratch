@@ -1,147 +1,43 @@
-# Copyright 2025 The HuggingFace Inc. team.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
+
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from transformers.models.siglip.configuration_siglip import SiglipConfig, SiglipTextConfig, SiglipVisionConfig
-from transformers.models.siglip.modeling_siglip import (
-    BaseModelOutput,
-    BaseModelOutputWithPooling,
-    ImageClassifierOutput,
-    SiglipForImageClassification,
-    SiglipModel,
-    SiglipMultiheadAttentionPoolingHead,
-    SiglipOutput,
-    SiglipPreTrainedModel,
-    SiglipTextModel,
-    SiglipTextModelOutput,
-    SiglipVisionModel,
-    SiglipVisionModelOutput,
-    SiglipVisionTransformer,
-)
-
-from ...modeling_attn_mask_utils import _prepare_4d_attention_mask
-from ...utils import auto_docstring, filter_out_non_signature_kwargs
-from ...utils.generic import check_model_inputs, is_flash_attention_requested
+import torch.nn.init as init
+from transformers.activations import ACT2FN
+from transformers.modeling_attn_mask_utils import _prepare_4d_attention_mask
+from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, ImageClassifierOutput
+from transformers.modeling_utils import PreTrainedModel
 
 
-class Siglip2TextConfig(SiglipTextConfig):
-    pass
+from .configuration_siglip2 import Siglip2Config, Siglip2VisionConfig
 
-
-class Siglip2VisionConfig(SiglipVisionConfig):
-    r"""
-    This is the configuration class to store the configuration of a [`Siglip2VisionModel`]. It is used to instantiate a
-    Siglip2 vision encoder according to the specified arguments, defining the model architecture. Instantiating a
-    configuration with the defaults will yield a similar configuration to that of the vision encoder of the Siglip2
-    [google/siglip2-base-patch16-naflex](https://huggingface.co/google/siglip2-base-patch16-naflex) architecture.
-
-    Configuration objects inherit from [`PreTrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PreTrainedConfig`] for more information.
-
-    Args:
-        hidden_size (`int`, *optional*, defaults to 768):
-            Dimensionality of the encoder layers and the pooler layer.
-        intermediate_size (`int`, *optional*, defaults to 3072):
-            Dimensionality of the "intermediate" (i.e., feed-forward) layer in the Transformer encoder.
-        num_hidden_layers (`int`, *optional*, defaults to 12):
-            Number of hidden layers in the Transformer encoder.
-        num_attention_heads (`int`, *optional*, defaults to 12):
-            Number of attention heads for each attention layer in the Transformer encoder.
-        num_channels (`int`, *optional*, defaults to 3):
-            Number of channels in the input images.
-        num_patches (`int`, *optional*, defaults to 256):
-            The number of patches in the image with the size of (`patch_size`, `patch_size`).
-            The image is resized to fill maximum of this number of patches, and to preserve
-            the aspect ratio. In case the resulted number of patches is lower, the image is
-            padded in "patch" dimension.
-        patch_size (`int`, *optional*, defaults to 16):
-            The size (resolution) of each patch.
-        hidden_act (`str` or `function`, *optional*, defaults to `"gelu_pytorch_tanh"`):
-            The non-linear activation function (function or string) in the encoder and pooler. If string, `"gelu"`,
-            `"relu"`, `"selu"` and `"gelu_new"` `"quick_gelu"` are supported.
-        layer_norm_eps (`float`, *optional*, defaults to 1e-06):
-            The epsilon used by the layer normalization layers.
-        attention_dropout (`float`, *optional*, defaults to 0.0):
-            The dropout ratio for the attention probabilities.
-
-    Example:
-
-    ```python
-    >>> from transformers import Siglip2VisionConfig, Siglip2VisionModel
-
-    >>> # Initializing a Siglip2VisionConfig with google/siglip2-base-patch16-naflex style configuration
-    >>> configuration = Siglip2VisionConfig()
-
-    >>> # Initializing a Siglip2VisionModel (with random weights) from the google/siglip2-base-patch16-naflex style configuration
-    >>> model = Siglip2VisionModel(configuration)
-
-    >>> # Accessing the model configuration
-    >>> configuration = model.config
-    ```"""
-
-    def __init__(
-        self,
-        hidden_size=768,
-        intermediate_size=3072,
-        num_hidden_layers=12,
-        num_attention_heads=12,
-        num_channels=3,
-        num_patches=256,
-        patch_size=16,
-        hidden_act="gelu_pytorch_tanh",
-        layer_norm_eps=1e-6,
-        attention_dropout=0.0,
-        **kwargs,
-    ):
-        super().__init__(**kwargs)
-        self.num_patches = num_patches
-        del self.image_size
-
-
-class Siglip2Config(SiglipConfig):
-    pass
-
-
-class Siglip2VisionOutput(SiglipVisionModelOutput):
-    pass
-
-
-class Siglip2TextOutput(SiglipTextModelOutput):
-    pass
-
-
-class Siglip2Output(SiglipOutput):
-    pass
 
 
 class Siglip2VisionEmbeddings(nn.Module):
+    # Vision Embeddings Functions for SigLip2
+    # Uses patch+positional embeddings(same as ViT)
     def __init__(self, config: Siglip2VisionConfig):
         super().__init__()
         self.config = config
-        self.embed_dim = config.hidden_size
-        self.patch_size = config.patch_size
+        self.embed_dim = config.hidden_size #768
+        self.patch_size = config.patch_size #16
 
+        # Some VLMs use Convolutional Layers, but we use LMF2-VL uses a linear layer
+        # (768) -> (768)
+        # (batch_size * # of tiles, # of patches, hidden_dim)
         self.patch_embedding = nn.Linear(
             in_features=config.num_channels * self.patch_size * self.patch_size,
             out_features=self.embed_dim,
         )
 
         self.num_patches = config.num_patches
+        # square root of # of patches: ex: 256 patches is 16x16 patch size
         self.position_embedding_size = int(self.num_patches**0.5)
+        # (256,768)
         self.position_embedding = nn.Embedding(self.num_patches, self.embed_dim)
 
     @staticmethod
@@ -150,20 +46,8 @@ class Siglip2VisionEmbeddings(nn.Module):
         spatial_shapes: torch.LongTensor,
         max_length: int,
     ) -> torch.Tensor:
-        """
-        Resize positional embeddings to image-specific size and pad to a fixed size.
-
-        Args:
-            positional_embeddings (`torch.Tensor`):
-                Position embeddings of shape (height, width, embed_dim)
-            spatial_shapes (`torch.LongTensor`):
-                Spatial shapes of shape (batch_size, 2) to resize the positional embeddings to
-            max_length (`int`):
-                Maximum length of the positional embeddings to pad resized positional embeddings to
-
-        Returns:
-            `torch.Tensor`: Embeddings of shape (batch_size, max_length, embed_dim)
-        """
+        # Resize the positional embeddings to image-specific size and use padding.
+        # NaFlex invariance
         batch_size = spatial_shapes.shape[0]
         embed_dim = positional_embeddings.shape[-1]
         source_dtype = positional_embeddings.dtype
@@ -204,40 +88,225 @@ class Siglip2VisionEmbeddings(nn.Module):
         return resulted_positional_embeddings
 
     def forward(self, pixel_values: torch.FloatTensor, spatial_shapes: torch.LongTensor) -> torch.Tensor:
-        """
-        Args:
-            pixel_values (`torch.FloatTensor`):
-                Pixel values of shape (batch_size, max_num_patches, num_channels * patch_size * patch_size)
-            spatial_shapes (`list[tuple[int, int]]`):
-                Spatial shapes of shape (batch_size, 2) to resize the positional embeddings to
-        """
-
         # Apply patch embeddings to already patchified pixel values
         target_dtype = self.patch_embedding.weight.dtype
         patch_embeds = self.patch_embedding(pixel_values.to(dtype=target_dtype))
 
-        # Get positional resized and padded positional embeddings
+        # Get positional resized and padded positional embeddings, reshape to a 2d grid
         positional_embeddings = self.position_embedding.weight.reshape(
             self.position_embedding_size, self.position_embedding_size, -1
         )
+        #resize the positional embedding using function
         resized_positional_embeddings = self.resize_positional_embeddings(
             positional_embeddings, spatial_shapes, max_length=pixel_values.shape[1]
         )
 
         # Add positional embeddings to patch embeddings
         embeddings = patch_embeds + resized_positional_embeddings
+        print(" ")
+        print(f"Patch Embedding Shape: {patch_embeds.shape}")
+        print(f"Non-Resized Positional Embedding Shape: {positional_embeddings.shape}")
+        print(f"Resized Positional Embedding Shape: {resized_positional_embeddings.shape}")
+        print(f"Final Vision Embedding Shape: {embeddings.shape}")
+        
         return embeddings
 
 
-class Siglip2PreTrainedModel(SiglipPreTrainedModel):
-    pass
 
 
-class Siglip2VisionTransformer(SiglipVisionTransformer):
+
+
+class Siglip2Attention(nn.Module):
+    """Multi-headed attention from 'Attention Is All You Need' paper"""
+    # simple multihead attention function
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.embed_dim = config.hidden_size
+        self.num_heads = config.num_attention_heads
+        self.head_dim = self.embed_dim // self.num_heads
+        
+        self.scale = self.head_dim**-0.5
+        self.dropout = config.attention_dropout
+        self.is_causal = False
+
+        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        **kwargs,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Input shape: Batch x Time x Channel"""
+        print(" ")
+        print("ATTENTION CALCULATIONS")
+        print(" ")
+        batch_size, seq_length, embed_dim = hidden_states.shape
+        # Project the query, key, and value matrcies
+        queries = self.q_proj(hidden_states)
+        keys = self.k_proj(hidden_states)
+        values = self.v_proj(hidden_states)
+        
+        print(f"Shapes of Query, Key, and Value Projections: {queries.shape}")
+
+        #reshape all for multi-head attention, (batch_size, seq_len(# of patches), embed_dim) 
+        # -> (batch_size, # of heads, seq_len(# of patches), head_dim(embed_dim/# of heads))
+        queries = queries.view(batch_size, seq_length, self.num_heads, self.head_dim).transpose(1, 2)
+        keys = keys.view(batch_size, seq_length, self.num_heads, self.head_dim).transpose(1, 2)
+        values = values.view(batch_size, seq_length, self.num_heads, self.head_dim).transpose(1, 2)
+
+        print(f"Re-shape for multi-head attention: {queries.shape}")
+
+        # perform scaled dot product attention, (softmax(Q*K^T)/d_k) * V) * W
+        attn_output = torch.nn.functional.scaled_dot_product_attention(
+            queries,
+            keys,
+            values,
+            attn_mask=attention_mask,
+            dropout_p=0.0 if not self.training else self.dropout,
+            scale=self.scale,
+            is_causal=self.is_causal
+        )
+        print(f"Scaled Dot Product Attention Output: {attn_output.shape}")
+        
+        #concatanate all heads back together again
+        attn_output = attn_output.transpose(1, 2).contiguous()
+        attn_output = attn_output.reshape(batch_size, seq_length, embed_dim).contiguous()
+        #perform output projection
+        attn_output = self.out_proj(attn_output)
+
+        print(f"Input embedding shape: {hidden_states.shape}")
+        print(f"Attention Output Shape: {attn_output.shape}")
+        print(" ")
+        return attn_output, None
+
+
+class Siglip2MLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.activation = nn.GELU(approximate="tanh")
+        #(768->3072)
+        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
+        #(3072->768)
+        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        print("SigLip Multi-layer Perceptron")
+        
+        hidden_states = self.fc1(hidden_states)
+        hidden_states = self.activation(hidden_states)
+        hidden_states = self.fc2(hidden_states)
+        print(f"Output shape after MLP: {hidden_states.shape}")
+        print(" ")
+        return hidden_states
+
+
+class Siglip2EncoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config: Siglip2VisionConfig):
+        super().__init__()
+        self.embed_dim = config.hidden_size
+        
+        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.self_attn = Siglip2Attention(config)
+        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.mlp = Siglip2MLP(config)
+
+    
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor,
+        **kwargs,
+    ) -> torch.FloatTensor:
+        residual = hidden_states
+
+        hidden_states = self.layer_norm1(hidden_states)
+        print(f"First LayerNorm Shape: {hidden_states.shape}")
+        hidden_states, _ = self.self_attn(
+            hidden_states=hidden_states,
+            attention_mask=attention_mask,
+            **kwargs,
+        )
+        hidden_states = residual + hidden_states
+        print(f"First Residual Shape: {hidden_states.shape}")
+
+        residual = hidden_states
+        hidden_states = self.layer_norm2(hidden_states)
+        print(f"Second LayerNorm Shape: {hidden_states.shape}")
+        hidden_states = self.mlp(hidden_states)
+        hidden_states = residual + hidden_states
+        print(f"Second Residual and Final Shape: {hidden_states.shape}")
+
+        return hidden_states
+
+
+class Siglip2PreTrainedModel(PreTrainedModel):
+    config: Siglip2Config
+    supports_gradient_checkpointing = True
+
+    _no_split_modules = [
+        "Siglip2VisionEmbeddings",
+        "Siglip2EncoderLayer",
+    ]
+    _supports_flash_attn = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
+    _supports_attention_backend = True
+
+    _can_record_outputs = {
+        "hidden_states": Siglip2EncoderLayer,
+        "attentions": Siglip2Attention,
+    }
+
+
+class Siglip2Encoder(nn.Module):
+    def __init__(self, config: Siglip2Config):
+        super().__init__()
+        self.config = config
+        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for x in range(config.num_hidden_layers)])
+        self.gradient_checkpointing = False    
+    def forward(
+        self,
+        inputs_embeds,
+        attention_mask: torch.Tensor | None = None,
+        **kwargs,
+    ) -> BaseModelOutput:
+        hidden_states = inputs_embeds
+        for encoder_layer in self.layers:
+            hidden_states = encoder_layer(
+                hidden_states,
+                attention_mask,
+                **kwargs,
+            )
+
+        return BaseModelOutput(last_hidden_state=hidden_states)
+
+
+class Siglip2VisionTransformer(Siglip2PreTrainedModel):
+    _input_embed_layer = "patch_embedding"
+    _can_record_outputs = {
+        "hidden_states": Siglip2EncoderLayer,
+        "attentions": Siglip2Attention,
+    }
+
     def __init__(self, config: Siglip2VisionConfig):
         super().__init__(config)
+        self.config = config
+        embed_dim = config.hidden_size
 
-    # Update: add `spatial_shapes` and `attention_mask`
+        self.embeddings = Siglip2VisionEmbeddings(config)
+        self.encoder = Siglip2Encoder(config)
+        self.post_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        #attention pooling is false, so its not implemented.
+        self.use_head = config.vision_use_head
+
+        self.post_init()
+    
     def forward(
         self,
         pixel_values: torch.FloatTensor,
@@ -247,10 +316,7 @@ class Siglip2VisionTransformer(SiglipVisionTransformer):
         output_hidden_states: bool | None = None,
         **kwargs,
     ) -> BaseModelOutputWithPooling:
-        r"""
-        spatial_shapes (`torch.LongTensor` of shape `(batch_size, 2)`):
-            Tensor containing the spatial dimensions (height, width) of the input images.
-        """
+        print("================================================================")
         output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
         output_hidden_states = (
             output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
@@ -258,12 +324,10 @@ class Siglip2VisionTransformer(SiglipVisionTransformer):
 
         hidden_states = self.embeddings(pixel_values, spatial_shapes)
 
-        if attention_mask is not None and not is_flash_attention_requested(self.config):
-            # [batch_size, seq_len] -> [batch_size, 1, tgt_seq_len, src_seq_len]
-            encoder_attention_mask = _prepare_4d_attention_mask(attention_mask, hidden_states.dtype)
-        else:
-            encoder_attention_mask = attention_mask
+        # [batch_size, seq_len] -> [batch_size, 1, tgt_seq_len, src_seq_len]
+        encoder_attention_mask = _prepare_4d_attention_mask(attention_mask, hidden_states.dtype)
 
+        # we use BaseModelOutput so we can get the last hidden state
         encoder_outputs: BaseModelOutput = self.encoder(
             inputs_embeds=hidden_states,
             attention_mask=encoder_attention_mask,
@@ -272,84 +336,42 @@ class Siglip2VisionTransformer(SiglipVisionTransformer):
         )
 
         last_hidden_state = encoder_outputs.last_hidden_state
+        
+        
         last_hidden_state = self.post_layernorm(last_hidden_state)
-
-        pooler_output = self.head(last_hidden_state, attention_mask) if self.use_head else None
-
+        print(f"Post-Encoder Layer norm shape: {last_hidden_state.shape}")
+        
+        
+        print("================================================================")
         return BaseModelOutputWithPooling(
             last_hidden_state=last_hidden_state,
-            pooler_output=pooler_output,
             hidden_states=encoder_outputs.hidden_states,
             attentions=encoder_outputs.attentions,
         )
 
 
-class Siglip2TextModel(SiglipTextModel):
-    pass
 
 
-class Siglip2MultiheadAttentionPoolingHead(SiglipMultiheadAttentionPoolingHead):
+
+class Siglip2VisionModel(Siglip2PreTrainedModel):
+    config: Siglip2VisionConfig
+    main_input_name = "pixel_values"
+
     def __init__(self, config: Siglip2VisionConfig):
         super().__init__(config)
-        self.num_heads = config.num_attention_heads
 
-    def forward(self, hidden_state: torch.Tensor, attention_mask: torch.Tensor | None = None) -> torch.Tensor:
-        batch_size = hidden_state.shape[0]
-        probe = self.probe.repeat(batch_size, 1, 1)
+        self.vision_model = Siglip2VisionTransformer(config)
 
-        if attention_mask is not None:
-            target_len, source_len = probe.shape[1], hidden_state.shape[1]
-            attention_mask = _prepare_4d_attention_mask(attention_mask, hidden_state.dtype, target_len)
-            attention_mask = attention_mask.repeat(1, self.num_heads, target_len, 1)
-            attention_mask = attention_mask.reshape(-1, target_len, source_len)
+        # Initialize weights and apply final processing
+        self.post_init()
 
-        hidden_state = self.attention(probe, hidden_state, hidden_state, attn_mask=attention_mask)[0]
+    def get_input_embeddings(self) -> nn.Module:
+        return self.vision_model.embeddings.patch_embedding
 
-        residual = hidden_state
-        hidden_state = self.layernorm(hidden_state)
-        hidden_state = residual + self.mlp(hidden_state)
-
-        return hidden_state[:, 0]
-
-
-class Siglip2VisionModel(SiglipVisionModel):
-    # Update: add `spatial_shapes` and `pixel_attention_mask`
-    @check_model_inputs(tie_last_hidden_states=False)
-    @auto_docstring
-    def forward(
-        self,
-        pixel_values: torch.FloatTensor,
-        pixel_attention_mask: torch.Tensor,
-        spatial_shapes: torch.LongTensor,
-        output_attentions: bool | None = None,
-        output_hidden_states: bool | None = None,
+    
+    def forward(self,pixel_values: torch.FloatTensor,pixel_attention_mask: torch.Tensor,spatial_shapes: torch.LongTensor,output_attentions: bool | None = None,output_hidden_states: bool | None = None,
         **kwargs,
     ) -> BaseModelOutputWithPooling:
-        r"""
-        pixel_attention_mask (`torch.Tensor` of shape `(batch_size, image_size, image_size)`, *optional*):
-            Mask to avoid performing attention on padding pixel indices.
-        spatial_shapes (`torch.LongTensor` of shape `(batch_size, 2)`):
-            Tensor containing the spatial dimensions (height, width) of the input images.
-
-        Examples:
-
-        ```python
-        >>> from PIL import Image
-        >>> import requests
-        >>> from transformers import AutoProcessor, Siglip2VisionModel
-
-        >>> model = Siglip2VisionModel.from_pretrained("google/siglip2-base-patch16-224")
-        >>> processor = AutoProcessor.from_pretrained("google/siglip2-base-patch16-224")
-
-        >>> url = "http://images.cocodataset.org/val2017/000000039769.jpg"
-        >>> image = Image.open(requests.get(url, stream=True).raw)
-
-        >>> inputs = processor(images=image, return_tensors="pt")
-
-        >>> outputs = model(**inputs)
-        >>> last_hidden_state = outputs.last_hidden_state
-        >>> pooled_output = outputs.pooler_output  # pooled features
-        ```"""
         return self.vision_model(
             pixel_values=pixel_values,
             attention_mask=pixel_attention_mask,
@@ -359,252 +381,9 @@ class Siglip2VisionModel(SiglipVisionModel):
         )
 
 
-class Siglip2Model(SiglipModel):
-    # Update: add `spatial_shapes` and `pixel_attention_mask`
-    @filter_out_non_signature_kwargs()
-    @auto_docstring
-    def get_image_features(
-        self,
-        pixel_values: torch.FloatTensor | None = None,
-        pixel_attention_mask: torch.Tensor | None = None,
-        spatial_shapes: torch.LongTensor | None = None,
-    ) -> torch.FloatTensor:
-        r"""
-        pixel_attention_mask (`torch.Tensor` of shape `(batch_size, image_size, image_size)`, *optional*):
-            Mask to avoid performing attention on padding pixel indices.
-        spatial_shapes (`torch.LongTensor` of shape `(batch_size, 2)`):
-            Tensor containing the spatial dimensions (height, width) of the input images.
-
-        Returns:
-            image_features (`torch.FloatTensor` of shape `(batch_size, output_dim`): The image embeddings obtained by
-            applying the projection layer to the pooled output of [`Siglip2VisionModel`].
-
-        Examples:
-
-        ```python
-        >>> import torch
-        >>> from transformers import AutoProcessor, AutoModel
-        >>> from transformers.image_utils import load_image
-
-        >>> url = "http://images.cocodataset.org/val2017/000000039769.jpg"
-        >>> image = load_image(url)
-
-        >>> model = AutoModel.from_pretrained("google/siglip2-base-patch16-224")
-        >>> processor = AutoProcessor.from_pretrained("google/siglip2-base-patch16-224")
-
-        >>> inputs = processor(images=image, return_tensors="pt")
-
-        >>> with torch.no_grad():
-        ...     image_features = model.get_image_features(**inputs)
-        ```
-        """
-        vision_outputs: BaseModelOutputWithPooling = self.vision_model(
-            pixel_values=pixel_values,
-            attention_mask=pixel_attention_mask,
-            spatial_shapes=spatial_shapes,
-        )
-        pooled_output = vision_outputs.pooler_output
-
-        return pooled_output
-
-    # Update: add `spatial_shapes` and `pixel_attention_mask`
-    def forward(
-        self,
-        input_ids: torch.LongTensor | None = None,
-        pixel_values: torch.FloatTensor | None = None,
-        pixel_attention_mask: torch.Tensor | None = None,
-        spatial_shapes: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        position_ids: torch.LongTensor | None = None,
-        return_loss: bool | None = None,
-        output_attentions: bool | None = None,
-        output_hidden_states: bool | None = None,
-        **kwargs,
-    ) -> Siglip2Output:
-        r"""
-        pixel_attention_mask (`torch.Tensor` of shape `(batch_size, image_size, image_size)`, *optional*):
-            Mask to avoid performing attention on padding pixel indices.
-        spatial_shapes (`torch.LongTensor` of shape `(batch_size, 2)`):
-            Tensor containing the spatial dimensions (height, width) of the input images.
-        return_loss (`bool`, *optional*):
-            Whether or not to return the contrastive loss.
-
-        Examples:
-
-        ```python
-        >>> from PIL import Image
-        >>> import requests
-        >>> from transformers import AutoProcessor, AutoModel
-        >>> import torch
-
-        >>> model = AutoModel.from_pretrained("google/siglip2-base-patch16-224")
-        >>> processor = AutoProcessor.from_pretrained("google/siglip2-base-patch16-224")
-
-        >>> url = "http://images.cocodataset.org/val2017/000000039769.jpg"
-        >>> image = Image.open(requests.get(url, stream=True).raw)
-
-        >>> texts = ["a photo of 2 cats", "a photo of 2 dogs"]
-        >>> # important: we pass `padding=max_length` since the model was trained with this
-        >>> inputs = processor(text=texts, images=image, padding="max_length", return_tensors="pt")
-
-        >>> with torch.no_grad():
-        ...     outputs = model(**inputs)
-
-        >>> logits_per_image = outputs.logits_per_image
-        >>> probs = torch.sigmoid(logits_per_image) # these are the probabilities
-        >>> print(f"{probs[0][0]:.1%} that image 0 is '{texts[0]}'")
-        31.9% that image 0 is 'a photo of 2 cats'
-        ```
-        """
-        # Use Siglip2 model's config for some fields (if specified) instead of those of vision & text components.
-        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
-        output_hidden_states = (
-            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
-        )
-
-        vision_outputs: BaseModelOutputWithPooling = self.vision_model(
-            pixel_values=pixel_values,
-            attention_mask=pixel_attention_mask,
-            spatial_shapes=spatial_shapes,
-            output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states,
-        )
-
-        text_outputs: BaseModelOutputWithPooling = self.text_model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states,
-        )
-
-        image_embeds = vision_outputs.pooler_output
-        text_embeds = text_outputs.pooler_output
-
-        # normalized features
-        image_embeds = image_embeds / image_embeds.norm(p=2, dim=-1, keepdim=True)
-        text_embeds = text_embeds / text_embeds.norm(p=2, dim=-1, keepdim=True)
-
-        # cosine similarity as logits
-        logits_per_text = torch.matmul(text_embeds, image_embeds.t().to(text_embeds.device))
-
-        logit_scale, logit_bias = self.logit_scale.to(text_embeds.device), self.logit_bias.to(text_embeds.device)
-        logits_per_text = logits_per_text * logit_scale.exp() + logit_bias
-
-        logits_per_image = logits_per_text.t()
-
-        loss = None
-        if return_loss:
-            # Adapted from https://github.com/google-research/big_vision/blob/01edb81a4716f93a48be43b3a4af14e29cdb3a7f/big_vision/trainers/proj/image_text/siglip2.py#L287
-            eye = torch.eye(logits_per_text.size(0), device=logits_per_text.device)
-            m1_diag1 = -torch.ones_like(logits_per_text) + 2 * eye
-            loglik = torch.nn.functional.logsigmoid(m1_diag1 * logits_per_text)
-            nll = -torch.sum(loglik, dim=-1)
-            loss = nll.mean()
-
-        return Siglip2Output(
-            loss=loss,
-            logits_per_image=logits_per_image,
-            logits_per_text=logits_per_text,
-            text_embeds=text_embeds,
-            image_embeds=image_embeds,
-            text_model_output=text_outputs,
-            vision_model_output=vision_outputs,
-        )
-
-
-class Siglip2ForImageClassification(SiglipForImageClassification):
-    # Update: add `spatial_shapes` and `pixel_attention_mask`
-    def forward(
-        self,
-        pixel_values: torch.Tensor | None = None,
-        pixel_attention_mask: torch.Tensor | None = None,
-        spatial_shapes: torch.LongTensor | None = None,
-        labels: torch.Tensor | None = None,
-        output_attentions: bool | None = None,
-        output_hidden_states: bool | None = None,
-        **kwargs,
-    ) -> ImageClassifierOutput:
-        r"""
-        pixel_attention_mask (`torch.Tensor` of shape `(batch_size, image_size, image_size)`, *optional*):
-            Mask to avoid performing attention on padding pixel indices.
-        spatial_shapes (`torch.LongTensor` of shape `(batch_size, 2)`):
-            Tensor containing the spatial dimensions (height, width) of the input images.
-        labels (`torch.LongTensor` of shape `(batch_size,)`, *optional*):
-            Labels for computing the image classification/regression loss. Indices should be in `[0, ...,
-            config.num_labels - 1]`. If `config.num_labels == 1` a regression loss is computed (Mean-Square loss), If
-            `config.num_labels > 1` a classification loss is computed (Cross-Entropy).
-
-        Examples:
-
-        ```python
-        >>> from transformers import AutoImageProcessor, Siglip2ForImageClassification
-        >>> import torch
-        >>> from PIL import Image
-        >>> import requests
-
-        >>> torch.manual_seed(3)  # doctest: +IGNORE_RESULT
-        >>> url = "http://images.cocodataset.org/val2017/000000039769.jpg"
-        >>> image = Image.open(requests.get(url, stream=True).raw)
-
-        >>> # note: we are loading a `Siglip2Model` from the hub here,
-        >>> # so the head will be randomly initialized, hence the predictions will be random if seed is not set above.
-        >>> image_processor = AutoImageProcessor.from_pretrained("google/siglip2-base-patch16-224")
-        >>> model = Siglip2ForImageClassification.from_pretrained("google/siglip2-base-patch16-224")
-
-        >>> inputs = image_processor(images=image, return_tensors="pt")
-        >>> outputs = model(**inputs)
-        >>> logits = outputs.logits
-        >>> # model predicts one of the two classes
-        >>> predicted_class_idx = logits.argmax(-1).item()
-        >>> print("Predicted class:", model.config.id2label[predicted_class_idx])
-        Predicted class: LABEL_1
-        ```
-        """
-        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
-        output_hidden_states = (
-            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
-        )
-
-        outputs: BaseModelOutputWithPooling = self.vision_model(
-            pixel_values,
-            attention_mask=pixel_attention_mask,
-            spatial_shapes=spatial_shapes,
-            output_attentions=output_attentions,
-            output_hidden_states=output_hidden_states,
-        )
-
-        sequence_output = outputs.last_hidden_state
-
-        # average pool the patch tokens
-        if pixel_attention_mask is not None:
-            pool_mask = pixel_attention_mask[..., None].to(sequence_output.device)
-            sequence_output = torch.sum(sequence_output * pool_mask, dim=1) / torch.sum(pool_mask, dim=1)
-        else:
-            sequence_output = torch.mean(sequence_output, dim=1)
-
-        # apply classifier
-        logits = self.classifier(sequence_output)
-
-        loss = None
-        if labels is not None:
-            loss = self.loss_function(labels, logits, self.config)
-
-        return ImageClassifierOutput(
-            loss=loss,
-            logits=logits,
-            hidden_states=outputs.hidden_states,
-            attentions=outputs.attentions,
-        )
-
 
 __all__ = [
-    "Siglip2Config",
-    "Siglip2TextConfig",
-    "Siglip2VisionConfig",
     "Siglip2Model",
     "Siglip2PreTrainedModel",
-    "Siglip2TextModel",
     "Siglip2VisionModel",
-    "Siglip2ForImageClassification",
 ]

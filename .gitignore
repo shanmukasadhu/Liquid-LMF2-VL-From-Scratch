@@ -1,3 +1,40 @@
-.DS_Store
+# Model weights - too large for git
+model.safetensors
+
+# Python cache
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter Notebooks
+.ipynb_checkpoints
+
+# Test images (optional - remove if you want to include test images)
+*.jpeg
+*.jpg
+*.png
+*.gif
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/

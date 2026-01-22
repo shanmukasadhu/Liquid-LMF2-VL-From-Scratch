@@ -1,42 +1,25 @@
-# Copyright 2025 the HuggingFace Inc. team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""PyTorch LFM2-VL model."""
 
-from ...configuration_utils import PreTrainedConfig
-from ...utils import logging
-from ..auto import CONFIG_MAPPING, AutoConfig
+
+from transformers import PretrainedConfig
+from transformers.utils import logging
 
 
 logger = logging.get_logger(__name__)
 
 
-class Lfm2VlConfig(PreTrainedConfig):
+class Lfm2VlConfig(PretrainedConfig):
     r"""
     This is the configuration class to store the configuration of a [`Lfm2VlForConditionalGeneration`]. It is used to instantiate an
-    Lfm2Vl model according to the specified arguments, defining the model architecture. Instantiating a configuration
-    with the defaults will yield a similar configuration to that of the Lfm2-VL-1.6B.
-
-    e.g. [LiquidAI/LFM2-VL-1.6B](https://huggingface.co/LiquidAI/LFM2-VL-1.6B)
+    Lfm2Vl model according to the specified arguments, defining the model architecture.
 
     Configuration objects inherit from [`PreTrainedConfig`] and can be used to control the model outputs. Read the
     documentation from [`PreTrainedConfig`] for more information.
 
     Args:
-        vision_config (`AutoConfig | dict`,  *optional*, defaults to `Siglip2ImageConfig`):
-            The config object or dictionary of the vision backbone.
-        text_config (`AutoConfig | dict`, *optional*, defaults to `Lfm2Config`):
-            The config object or dictionary of the text backbone.
+        vision_config (`dict`,  *optional*):
+            Dictionary of configuration options used to initialize vision config.
+        text_config (`dict`, *optional*):
+            Dictionary of configuration options used to initialize text config.
         image_token_id (`int`, *optional*, defaults to 396):
             The image token index to encode the image prompt.
         projector_hidden_act (`str`, *optional*, defaults to `"gelu"`):
@@ -45,14 +28,12 @@ class Lfm2VlConfig(PreTrainedConfig):
             The hidden size of the multimodal projector.
         projector_bias (`bool`, *optional*, defaults to `True`):
             Whether to use bias in the multimodal projector.
-        projector_use_layernorm (`bool`, *optional*, defaults to `True`):
-            Whether to use layernorm in the multimodal projector.
         downsample_factor (`int`, *optional*, defaults to 2):
             The downsample_factor factor of the vision backbone.
     """
 
     model_type = "lfm2_vl"
-    sub_configs = {"text_config": AutoConfig, "vision_config": AutoConfig}
+    is_composition = True
 
     def __init__(
         self,
@@ -73,19 +54,36 @@ class Lfm2VlConfig(PreTrainedConfig):
         self.projector_use_layernorm = projector_use_layernorm
         self.downsample_factor = downsample_factor
 
-        if isinstance(vision_config, dict):
-            vision_config["model_type"] = vision_config.get("model_type", "siglip2_vision_model")
-            vision_config = CONFIG_MAPPING[vision_config["model_type"]](**vision_config)
-        elif vision_config is None:
-            vision_config = CONFIG_MAPPING["siglip2_vision_model"]()
+        # Handle vision_config - convert dict to Config object
+        if vision_config is None:
+            vision_config = {}
+            print("vision_config is None. Initializing the Siglip2VisionConfig with default values.")
+            logger.info("vision_config is None. Initializing the Siglip2VisionConfig with default values.")
 
-        if isinstance(text_config, dict):
-            text_config["model_type"] = text_config.get("model_type", "lfm2")
-            text_config = CONFIG_MAPPING[text_config["model_type"]](**text_config)
-        elif text_config is None:
-            text_config = CONFIG_MAPPING["lfm2"]()
+        if isinstance(vision_config, dict):
+            print("Using Vision Config directly")
+            from .configuration_siglip2 import Siglip2VisionConfig
+            vision_config = Siglip2VisionConfig(**vision_config)
 
         self.vision_config = vision_config
+
+        # Handle text_config - convert dict to Config object
+        if text_config is None:
+            text_config = {}
+            logger.info("text_config is None. Initializing config with default values.")
+
+        # For text_config, create a PretrainedConfig object
+        if isinstance(text_config, dict):
+            # Create a minimal PretrainedConfig subclass
+            class Lfm2Config(PretrainedConfig):
+                model_type = "lfm2"
+                def __init__(self, **kwargs):
+                    super().__init__(**kwargs)
+                    for key, value in kwargs.items():
+                        setattr(self, key, value)
+
+            text_config = Lfm2Config(**text_config)
+
         self.text_config = text_config
 
         super().__init__(**kwargs)

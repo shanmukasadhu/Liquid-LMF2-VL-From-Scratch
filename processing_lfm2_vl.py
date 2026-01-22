@@ -1,40 +1,21 @@
-# Copyright 2025 the HuggingFace Inc. team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 import math
 
-from ...feature_extraction_utils import BatchFeature
-from ...image_utils import ImageInput, make_nested_list_of_images
-from ...processing_utils import (
+from transformers.feature_extraction_utils import BatchFeature
+from transformers.image_utils import ImageInput, make_nested_list_of_images
+from transformers.processing_utils import (
     ProcessingKwargs,
     ProcessorMixin,
     TextKwargs,
     Unpack,
 )
-from ...tokenization_utils_base import BatchEncoding, TextInput
-from ...utils import auto_docstring, logging
+from transformers.tokenization_utils_base import BatchEncoding, TextInput
+from transformers.utils import auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)
 
 
 class Lfm2VlTextKwargs(TextKwargs, total=False):
-    """
-    use_image_special_tokens (`bool`, *optional*, defaults to `True`):
-        Whether to use special image tokens (`<|image_start|>` and `<|image_end|>`) to delimit image sequences
-        in the text. When enabled, images are wrapped with these tokens to clearly mark image boundaries.
-        When disabled, only the image token itself is used without delimiters.
-    """
 
     use_image_special_tokens: bool | None
 

@@ -30,7 +30,7 @@ model = AutoModelForImageTextToText.from_pretrained(
 print("✓ Model loaded")
 
 # Load image
-image_path = "/Users/shanmukasadhu/Downloads/LMF_VL-FromScratchv2/gillete.jpeg"
+image_path = "/Users/shanmukasadhu/Downloads/LMF_VL-FromScratchv2/custom_liquid_vlm_fixed/topbrady.jpeg"
 image = Image.open(image_path).convert('RGB')
 
 # Prepare inputs
@@ -39,7 +39,7 @@ messages = [
         "role": "user",
         "content": [
             {"type": "image"},
-            {"type": "text", "text": "Where is this?"}
+            {"type": "text", "text": "This guy is a football player. Where do you think he played?"}
         ]
     }
 ]
@@ -63,7 +63,7 @@ print("\nGenerating 5 tokens...")
 with torch.inference_mode():
     generated_ids = model.generate(
         **inputs,
-        max_new_tokens=5,
+        max_new_tokens = 10,
         do_sample=False,
         pad_token_id=processor.tokenizer.pad_token_id,
         eos_token_id=processor.tokenizer.eos_token_id,
