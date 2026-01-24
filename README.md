@@ -178,17 +178,6 @@ This implementation follows the original LFM2-VL architecture with:
 - Xavier initialization for stable training
 - KV-cache support for efficient inference
 
-## Citation
-
-If you use this implementation, please cite Liquid AI's original work:
-
-```bibtex
-@misc{liquidai2024lfm2vl,
-  title={LFM2-VL: Liquid Foundation Models for Vision-Language Understanding},
-  author={Liquid AI},
-  year={2024}
-}
-```
 
 ## License
 
@@ -200,9 +189,3 @@ This implementation is provided for research and educational purposes. Please re
 - SigLIP team for the vision encoder design
 - HuggingFace for the transformers library
 
-## Support
-
-For issues or questions:
-- Open an issue on GitHub
-- Check the test scripts for usage examples
-- Review the configuration files for parameter details
