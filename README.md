@@ -189,3 +189,5 @@ This implementation is provided for research and educational purposes. Please re
 - SigLIP team for the vision encoder design
 - HuggingFace for the transformers library
 
+## Contact
+Please feel free to contact me at shanmuka.sadhu@rutgers.edu for any questions.
