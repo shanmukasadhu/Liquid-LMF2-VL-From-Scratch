@@ -65,3 +65,4 @@ generated_text = processor.batch_decode(
     generated_ids,
     skip_special_tokens=True
 )[0]
+print(generated_text)
